@@ -1,201 +1,864 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <title>Echo Blackjack</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-  <style>
-    body { margin:0; background:#111; }
-    #micButton {
-      position:fixed; top:0; left:0; width:100vw; height:100vh;
-      background:#222; border:none; cursor:pointer; transition:background 0.2s;
-    }
-    #micButton:active { background:#333; }
-    .listening { background:#004400 !important; }
-    .start { background:#000044 !important; }
-    #status {
-      position:absolute; width:1px; height:1px; padding:0; margin:-1px;
-      overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0;
-    }
-  </style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Echo Blackjack</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: #111;
+        }
+        #micButton {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background: #222;
+            border: none;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+        #micButton:active {
+            background: #444;
+        }
+        .listening {
+            background: #004400 !important;
+        }
+        .start-button {
+            background: #000044 !important;
+        }
+        #textDisplay {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            #micButton { transition: none; }
+        }
+    </style>
 </head>
 <body>
-  <div id="status" role="status" aria-live="polite"></div>
-  <button id="micButton" class="start" aria-label="Voice command button - Tap to speak"></button>
+    <div id="textDisplay" role="status" aria-live="polite"></div>
+    <button id="micButton" class="start-button" aria-label="Voice command button - Tap to speak"></button>
 
-  <script>
-    const status = document.getElementById('status');
-    const micButton = document.getElementById('micButton');
-    function announce(text){ status.textContent=text; }
-    function speak(text,cb){
-      announce(text);
-      if(!('speechSynthesis' in window)){ if(cb) setTimeout(cb,300); return; }
-      try{
-        speechSynthesis.cancel();
-        const u=new SpeechSynthesisUtterance(text);
-        u.rate=0.85; // slower, more natural pacing
-        u.lang='en-US';
-        if(cb){ u.onend=cb; u.onerror=cb; }
-        speechSynthesis.speak(u);
-      }catch{ if(cb) setTimeout(cb,300); }
-    }
+    <!-- The shared hub link: "hub" goes back to the Echo Hub, "donate"
+         opens the donation page. The same file is in every Echo game.
+         The game works without it. -->
+    <script src="echo-hub-link.js"></script>
 
-    // Deck + helpers
-    const suits=['hearts','diamonds','clubs','spades'];
-    const values=['A','2','3','4','5','6','7','8','9','10','J','Q','K'];
-    let deck=[],playerHands=[],dealerHand=[],bankroll=1000,roundActive=false,insuranceBet=0;
-    function buildDeck(){ deck=[]; for(let s of suits)for(let v of values)deck.push({suit:s,value:v}); deck.sort(()=>Math.random()-0.5); }
-    function drawCard(){ return deck.pop(); }
-    function cardName(c){ return `${c.value} of ${c.suit}`; }
-    function valueCard(v){ return v==='A'?11:(['J','Q','K'].includes(v)?10:parseInt(v)); }
-    function handValue(hand){ let val=0,aces=0; for(let c of hand){val+=valueCard(c.value); if(c.value==='A')aces++;} while(val>21&&aces>0){val-=10; aces--;} return val; }
-    function isBlackjack(hand){ return hand.length===2 && handValue(hand)===21; }
-    function canSplit(hand){ return hand.length===2 && valueCard(hand[0].value)===valueCard(hand[1].value); }
+    <script>
+        // ============================================================
+        // ECHO BLACKJACK - ECHO CORE EDITION
+        // A voice-controlled blackjack table for blind and visually
+        // impaired players.
+        // Copyright 2025 Asa Hartz Games - FREE for the community
+        //
+        // BLIND FIRST. ALWAYS.
+        // - Tap anywhere, wait for the chirp, then speak.
+        // - Everything is spoken. Nothing needs to be seen.
+        //
+        // Built on the same core as Echo Dungeon and Tactical Ops:
+        // full screen tap button, first tap welcome, rising and
+        // falling chirps, one command per tap, repeat, hub, donate.
+        //
+        // HOW THIS FILE IS LAID OUT
+        //  PART 1  Page and browser checks
+        //  PART 2  Table rules             (the things to change)
+        //  PART 3  Table state and saving
+        //  PART 4  Speaking, chirp, listening
+        //  PART 5  Cards and the shoe
+        //  PART 6  Betting and dealing
+        //  PART 7  Playing a hand
+        //  PART 8  The dealer and paying out
+        //  PART 9  Command router and startup
+        // ============================================================
 
-    function newRound(){ roundActive=false; playerHands=[]; dealerHand=[]; insuranceBet=0; speak(`Bankroll ${bankroll}. Tap the screen, then say bet and an amount. Then tap and say deal.`); }
-    function placeBet(amount){ if(roundActive){speak('Finish this hand first. Say hit or stand.');return;} if(!amount||amount<1){speak(`Say bet and an amount, like bet fifty. Bankroll ${bankroll}.`);return;} if(playerHands.length>0){bankroll+=playerHands[0].bet;playerHands=[];} if(amount>bankroll){speak(`Not enough bankroll. You have ${bankroll}.`);return;} playerHands=[{cards:[],bet:amount,doubled:false,surrendered:false,settled:false}]; bankroll-=amount; speak(`Bet ${amount}. Say deal.`); }
+        // ============================================================
+        // PART 1: PAGE AND BROWSER CHECKS
+        // ============================================================
 
-    function deal(){
-      if(roundActive){speak('The cards are already dealt. Say hit or stand.');return;}
-      if(playerHands.length===0){speak(`No bet placed. Say bet and an amount first.`);return;}
-      buildDeck(); dealerHand=[drawCard(),drawCard()]; playerHands[0].cards=[drawCard(),drawCard()]; roundActive=true;
+        const micButton = document.getElementById('micButton');
+        const textDisplay = document.getElementById('textDisplay');
 
-      // Said as one line. Spoken in separate pieces, a tap on the screen
-      // made the next piece start talking while the microphone was open.
-      const mine=playerHands[0].cards;
-      speak(`Dealing. Your cards are ${cardName(mine[0])} and ${cardName(mine[1])}, total ${handValue(mine)}. Dealer shows ${cardName(dealerHand[0])}. Say hit or stand.`);
-    }
-
-    // Each new line of speech cuts off the one before it, so everything
-    // that happens in one move is said in a single line.
-    const NO_HAND='No hand in play. Say bet and an amount, then deal.';
-    const NEXT_HAND=' Say bet and an amount for the next hand.';
-    function hit(){
-      if(!roundActive)return speak(NO_HAND);
-      const hand=playerHands[0]; hand.cards.push(drawCard()); let total=handValue(hand.cards);
-      let line=`You draw ${cardName(hand.cards[hand.cards.length-1])}. Total ${total}.`;
-      if(total>21){ line+=` Bust. Dealer wins. Bankroll ${bankroll}.`+NEXT_HAND; roundActive=false; playerHands=[]; }
-      speak(line);
-    }
-    function stand(){
-      if(!roundActive)return speak(NO_HAND);
-      while(handValue(dealerHand)<17) dealerHand.push(drawCard());
-      let p=handValue(playerHands[0].cards),d=handValue(dealerHand);
-      let line=`Dealer has ${dealerHand.map(cardName).join(', ')} for ${d}. You have ${p}.`;
-      if(d>21||p>d){ bankroll+=playerHands[0].bet*2; line+=` You win. Bankroll ${bankroll}.`; }
-      else if(p<d){ line+=` Dealer wins. Bankroll ${bankroll}.`; }
-      else { bankroll+=playerHands[0].bet; line+=` Push. Bankroll ${bankroll}.`; }
-      roundActive=false; playerHands=[];
-      speak(line+NEXT_HAND);
-    }
-    function doubleDown(){
-      if(!roundActive)return speak(NO_HAND);
-      const hand=playerHands[0];
-      if(hand.cards.length!==2||hand.doubled)return speak('You can only double on first two cards.');
-      if(hand.bet>bankroll)return speak('Not enough bankroll to double.');
-      bankroll-=hand.bet; hand.bet*=2; hand.doubled=true; hand.cards.push(drawCard());
-      speak(`Double down. Bet ${hand.bet}. You draw ${cardName(hand.cards[2])}, total ${handValue(hand.cards)}. Standing.`, ()=>stand());
-    }
-    function split(){
-      if(!roundActive)return speak(NO_HAND);
-      const hand=playerHands[0];
-      if(!canSplit(hand.cards))return speak('You can only split pairs.');
-      if(hand.bet>bankroll)return speak('Not enough bankroll to split.');
-      bankroll-=hand.bet;
-      const newHand={cards:[hand.cards.pop(),drawCard()],bet:hand.bet,doubled:false,surrendered:false,settled:false};
-      hand.cards.push(drawCard());
-      playerHands.push(newHand);
-      speak(`Split. First hand ${hand.cards.map(cardName).join(', ')} total ${handValue(hand.cards)}. Second hand ${newHand.cards.map(cardName).join(', ')} total ${handValue(newHand.cards)}.`);
-    }
-    function surrender(){
-      if(!roundActive)return speak(NO_HAND);
-      const hand=playerHands[0];
-      if(hand.cards.length!==2||hand.surrendered)return speak('You can only surrender on first two cards.');
-      hand.surrendered=true; bankroll+=Math.floor(hand.bet/2); speak(`Surrender. Half bet returned. Bankroll ${bankroll}.`+NEXT_HAND); roundActive=false; playerHands=[];
-    }
-    function insurance(choice){
-      if(!roundActive)return speak(NO_HAND);
-      if(dealerHand[0].value!=='A')return speak('Insurance not available.');
-      if(choice){ insuranceBet=Math.floor(playerHands[0].bet/2); bankroll-=insuranceBet; speak(`Insurance taken ${insuranceBet}.`); }
-      else speak('No insurance.');
-    }
-
-    // Voice recognition: TAP TO TALK.
-    // One tap opens the microphone for one command, then it closes again.
-    // (It used to stay open, heard the game's own voice, and answered
-    // itself with "Unknown command" over and over.)
-    // A short chirp so the player knows when the microphone opens and closes.
-    // 'start' rises, 'stop' falls. Made in the browser, no sound file needed.
-    let chirpContext = null;
-    function chirp(kind) {
-        try {
-            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-            if (!AudioContextClass) return;
-            if (!chirpContext) chirpContext = new AudioContextClass();
-            if (chirpContext.state === 'suspended') chirpContext.resume();
-            const now = chirpContext.currentTime;
-            const tone = chirpContext.createOscillator();
-            const volume = chirpContext.createGain();
-            tone.type = 'sine';
-            tone.frequency.setValueAtTime(kind === 'start' ? 660 : 880, now);
-            tone.frequency.exponentialRampToValueAtTime(kind === 'start' ? 990 : 520, now + 0.12);
-            volume.gain.setValueAtTime(0.0001, now);
-            volume.gain.exponentialRampToValueAtTime(0.25, now + 0.02);
-            volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
-            tone.connect(volume);
-            volume.connect(chirpContext.destination);
-            tone.start(now);
-            tone.stop(now + 0.16);
-        } catch (e) {
-            // A missing chirp must never stop the game.
+        function displayText(text) {
+            textDisplay.textContent = text;
         }
-    }
 
-    let recognition=null, listening=false;
-    function startListening(){
-      const Rec=window.webkitSpeechRecognition||window.SpeechRecognition;
-      if(!Rec){speak('Voice is not supported in this browser. Please use Chrome.');return;}
-      try{ speechSynthesis.cancel(); }catch(e){}
-      try{
-        recognition=new Rec(); recognition.continuous=false; recognition.interimResults=false; recognition.lang='en-US';
-        recognition.onstart=()=>{ listening=true; micButton.classList.add('listening'); };
-        recognition.onresult=(e)=>{ const cmd=e.results[0][0].transcript.toLowerCase().trim(); stopListening(); setTimeout(()=>route(cmd),400); };
-        recognition.onerror=(e)=>{ stopListening(); if(e.error==='not-allowed'||e.error==='service-not-allowed') speak('The microphone is blocked. Please allow the microphone for this page.'); else if(e.error==='no-speech') speak('I did not hear anything. Tap and try again.'); };
-        recognition.onend=()=>stopListening();
-        chirp('start');
-        recognition.start();
-      }catch(e){ listening=false; micButton.classList.remove('listening'); speak('Could not start listening. Tap to try again.'); }
-    }
-    function stopListening(){
-      if(listening) chirp('stop');
-      listening=false; micButton.classList.remove('listening');
-      if(recognition){ try{recognition.stop();}catch(e){} recognition=null; }
-    }
+        const browserSupport = {
+            speechSynthesis: false,
+            speechRecognition: false,
+            https: false
+        };
 
-    function route(cmd){
-      const amt=cmd.match(/(\d+)/);
-      if(cmd.includes('new round')) return newRound();
-      if(cmd.startsWith('bet')||cmd.startsWith('bit ')||cmd.startsWith('but ')||cmd.startsWith('that ')&&amt) return placeBet(amt?parseInt(amt[1]):0);
-      if(cmd.includes('deal')) return deal();
-      if(cmd.includes('hit')) return hit();
-      if(cmd.includes('stand')) return stand();
-      if(cmd.includes('double')) return doubleDown();
-      if(cmd.includes('split')) return split();
-      if(cmd.includes('surrender')) return surrender();
-      if(cmd.includes('insurance yes')) return insurance(true);
-      if(cmd.includes('insurance no')) return insurance(false);
-      if(cmd.includes('help')) return speak('Say bet and an amount, then deal. Then hit, stand, double, split or surrender. Say bankroll to hear your money, or repeat to hear your cards.');
-      if(cmd.includes('bankroll')||cmd.includes('money')||cmd.includes('balance')) return speak(`Bankroll ${bankroll}.`);
-      if(cmd.includes('repeat')||cmd.includes('cards')||cmd.includes('what do i have')) return roundActive ? speak(`You have ${playerHands[0].cards.map(cardName).join(', ')}, total ${handValue(playerHands[0].cards)}. Dealer shows ${cardName(dealerHand[0])}.`) : speak(NO_HAND);
-      speak(`I heard, ${cmd}. Say help for the commands.`);
-    }
+        function checkBrowserSupport() {
+            browserSupport.https = window.location.protocol === 'https:' ||
+                                   window.location.hostname === 'localhost' ||
+                                   window.location.hostname === '127.0.0.1';
+            browserSupport.speechSynthesis = !!(window.speechSynthesis && window.SpeechSynthesisUtterance);
+            browserSupport.speechRecognition = !!(window.webkitSpeechRecognition || window.SpeechRecognition);
+        }
 
-    function handleTap(){
-      if(micButton.classList.contains('start')){ micButton.classList.remove('start'); newRound(); }
-      else { if(listening) stopListening(); else startListening(); }
-    }
-    micButton.addEventListener('click',handleTap);
-  </script>
+        // ============================================================
+        // PART 2: TABLE RULES
+        // Change a number here and the whole table follows it.
+        // ============================================================
+
+        const RULES = {
+            startingBankroll: 1000,
+            minimumBet: 5,
+            decks: 6,                 // cards in the shoe: decks times 52
+            reshuffleBelow: 78,       // a fresh shoe when fewer cards than this are left
+            blackjackPays: 1.5,       // three to two
+            dealerHitsSoft17: false,  // the dealer stands on every 17
+            maxHands: 4               // splitting can make up to this many hands
+        };
+
+        const SAVE_KEY = 'echoBlackjack_table';
+
+        // ============================================================
+        // PART 3: TABLE STATE AND SAVING
+        // Only the bankroll and last bet are kept, on this device only.
+        // ============================================================
+
+        const game = {
+            started: false,
+            listening: false,
+            lastReport: [],
+            stage: 'betting',      // betting, insurance, playing
+            bankroll: RULES.startingBankroll,
+            bet: 0,                // the bet waiting for the next deal
+            lastBet: 0,
+            shoe: [],
+            hands: [],             // each: { cards, bet, doubled, done, fromSplit }
+            active: 0,
+            dealer: [],
+            insurance: 0,
+            handsPlayed: 0
+        };
+
+        function loadTable() {
+            try {
+                const saved = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
+                if (saved && typeof saved.bankroll === 'number' && saved.bankroll >= 0) {
+                    game.bankroll = Math.floor(saved.bankroll);
+                    game.lastBet = Math.floor(saved.lastBet || 0);
+                }
+            } catch (e) {
+                // A missing save just means a fresh table.
+            }
+        }
+
+        function saveTable() {
+            try {
+                localStorage.setItem(SAVE_KEY, JSON.stringify({ bankroll: game.bankroll, lastBet: game.lastBet }));
+            } catch (e) {
+                // Saving is a bonus. The game carries on without it.
+            }
+        }
+
+        // ============================================================
+        // PART 4: SPEAKING, CHIRP, LISTENING
+        //
+        // IMPORTANT RULE FOR THIS FILE: the game never waits for speech
+        // to finish before changing anything. Each command works out
+        // everything that happens, then says it. That way a tap in the
+        // middle of a sentence can never leave the game stuck.
+        // ============================================================
+
+        let speechToken = 0;
+
+        function stopSpeech() {
+            speechToken++;
+            try {
+                if (window.speechSynthesis) window.speechSynthesis.cancel();
+            } catch (e) {
+                // Ignore
+            }
+        }
+
+        // Says a list of lines, one after another. Saying something new
+        // stops whatever was being said before.
+        function say(lines) {
+            const list = (Array.isArray(lines) ? lines : [lines]).filter(Boolean);
+            game.lastReport = list.slice();
+            displayText(list.join(' '));
+            stopSpeech();
+            if (!browserSupport.speechSynthesis || list.length === 0) return;
+
+            const token = speechToken;
+            let index = 0;
+            function next() {
+                if (token !== speechToken || index >= list.length) return;
+                const utterance = new SpeechSynthesisUtterance(list[index++]);
+                utterance.rate = 0.9;     // a little slow, so card names are clear
+                utterance.lang = 'en-US';
+                let moved = false;
+                function onward() {
+                    if (moved) return;
+                    moved = true;
+                    setTimeout(next, 250);
+                }
+                utterance.onend = onward;
+                utterance.onerror = onward;
+                try {
+                    window.speechSynthesis.speak(utterance);
+                } catch (e) {
+                    onward();
+                }
+            }
+            setTimeout(next, 100);
+        }
+
+        // A short chirp so the player knows when the microphone opens and closes.
+        // 'start' rises, 'stop' falls. Made in the browser, no sound file needed.
+        let chirpContext = null;
+        function chirp(kind) {
+            try {
+                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContextClass) return;
+                if (!chirpContext) chirpContext = new AudioContextClass();
+                if (chirpContext.state === 'suspended') chirpContext.resume();
+                const now = chirpContext.currentTime;
+                const tone = chirpContext.createOscillator();
+                const volume = chirpContext.createGain();
+                tone.type = 'sine';
+                tone.frequency.setValueAtTime(kind === 'start' ? 660 : 880, now);
+                tone.frequency.exponentialRampToValueAtTime(kind === 'start' ? 990 : 520, now + 0.12);
+                volume.gain.setValueAtTime(0.0001, now);
+                volume.gain.exponentialRampToValueAtTime(0.25, now + 0.02);
+                volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+                tone.connect(volume);
+                volume.connect(chirpContext.destination);
+                tone.start(now);
+                tone.stop(now + 0.16);
+            } catch (e) {
+                // A missing chirp must never stop the game.
+            }
+        }
+
+        let recognition = null;
+
+        function startListening() {
+            if (!browserSupport.speechRecognition || !browserSupport.https) {
+                say('Voice recognition needs a secure web address and a browser like Chrome or Edge.');
+                return;
+            }
+            if (game.listening) {
+                stopListening();
+                return;
+            }
+            // Stop talking first, so the microphone does not hear the game.
+            stopSpeech();
+            try {
+                const Recognition = window.webkitSpeechRecognition || window.SpeechRecognition;
+                recognition = new Recognition();
+                recognition.continuous = false;
+                recognition.interimResults = false;
+                recognition.lang = 'en-US';
+                recognition.onstart = () => {
+                    game.listening = true;
+                    micButton.classList.add('listening');
+                };
+                recognition.onresult = (event) => {
+                    const command = event.results[0][0].transcript;
+                    stopListening();
+                    setTimeout(() => processCommand(command), 400);
+                };
+                recognition.onerror = (event) => {
+                    stopListening();
+                    if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+                        say('The microphone is blocked. Please allow the microphone for this page.');
+                    } else if (event.error === 'no-speech') {
+                        say('I did not hear anything. Tap and try again.');
+                    } else if (event.error !== 'aborted') {
+                        say('Voice error. Tap and try again.');
+                    }
+                };
+                recognition.onend = () => stopListening();
+                chirp('start');
+                recognition.start();
+            } catch (error) {
+                stopListening();
+                say('The microphone did not start. Tap to try again.');
+            }
+        }
+
+        function stopListening() {
+            if (game.listening) chirp('stop');
+            game.listening = false;
+            micButton.classList.remove('listening');
+            if (recognition) {
+                try { recognition.stop(); } catch (e) {}
+                recognition = null;
+            }
+        }
+
+        // Turns what was heard into plain lowercase words with a space at each end,
+        // so whole words can be matched ("hit" must not match "white").
+        function plain(text) {
+            return ' ' + String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
+        }
+
+        function heard(command, words) {
+            return words.some(word => command.includes(' ' + word + ' '));
+        }
+
+        // Reads an amount the way the microphone hears it: "50", "fifty",
+        // "two hundred and fifty", "1,000". Returns 0 if there is none.
+        const SMALL_NUMBERS = {
+            zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+            ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
+            seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50,
+            sixty: 60, seventy: 70, eighty: 80, ninety: 90
+        };
+
+        function findAmount(spoken) {
+            const digits = String(spoken).replace(/,/g, '').match(/\d+/);
+            if (digits) return parseInt(digits[0], 10);
+            const words = plain(spoken).trim().split(' ');
+            let total = 0, current = 0, found = false;
+            for (const word of words) {
+                if (word in SMALL_NUMBERS) { current += SMALL_NUMBERS[word]; found = true; }
+                else if (word === 'hundred') { current = (current || 1) * 100; found = true; }
+                else if (word === 'thousand') { total += (current || 1) * 1000; current = 0; found = true; }
+            }
+            return found ? total + current : 0;
+        }
+
+        // ============================================================
+        // PART 5: CARDS AND THE SHOE
+        // ============================================================
+
+        const SUITS = ['hearts', 'diamonds', 'clubs', 'spades'];
+        const RANKS = ['ace', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'jack', 'queen', 'king'];
+
+        function freshShoe() {
+            game.shoe = [];
+            for (let d = 0; d < RULES.decks; d++) {
+                for (const suit of SUITS) {
+                    for (const rank of RANKS) game.shoe.push({ rank, suit });
+                }
+            }
+            // A fair shuffle: every order is equally likely.
+            for (let i = game.shoe.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                const swap = game.shoe[i]; game.shoe[i] = game.shoe[j]; game.shoe[j] = swap;
+            }
+        }
+
+        function drawCard() {
+            if (game.shoe.length === 0) freshShoe();
+            return game.shoe.pop();
+        }
+
+        function cardName(card) {
+            return card.rank + ' of ' + card.suit;
+        }
+
+        function cardList(cards) {
+            const names = cards.map(cardName);
+            if (names.length < 2) return names.join('');
+            return names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+        }
+
+        function cardPoints(card) {
+            if (card.rank === 'ace') return 11;
+            if (card.rank === 'jack' || card.rank === 'queen' || card.rank === 'king') return 10;
+            return parseInt(card.rank, 10);
+        }
+
+        // Returns { total, soft }. Soft means an ace is still counted as eleven.
+        function handScore(cards) {
+            let total = 0, aces = 0;
+            for (const card of cards) {
+                total += cardPoints(card);
+                if (card.rank === 'ace') aces++;
+            }
+            while (total > 21 && aces > 0) { total -= 10; aces--; }
+            return { total, soft: aces > 0 };
+        }
+
+        function totalSpoken(cards) {
+            const score = handScore(cards);
+            if (score.total > 21) return score.total + ', bust';
+            return (score.soft && score.total < 21 ? 'soft ' : '') + score.total;
+        }
+
+        function isBlackjack(cards) {
+            return cards.length === 2 && handScore(cards).total === 21;
+        }
+
+        // ============================================================
+        // PART 6: BETTING AND DEALING
+        // ============================================================
+
+        function chips(amount) {
+            return amount + (amount === 1 ? ' chip' : ' chips');
+        }
+
+        function bettingPrompt() {
+            if (game.bankroll < RULES.minimumBet) {
+                return 'You are out of chips. Say new bankroll for a fresh ' + RULES.startingBankroll + '.';
+            }
+            if (game.lastBet && game.lastBet <= game.bankroll) {
+                return 'Say deal to bet ' + game.lastBet + ' again, or bet and an amount.';
+            }
+            return 'Say bet and an amount, then deal.';
+        }
+
+        function placeBet(amount) {
+            if (game.stage !== 'betting') {
+                return say('Finish this hand first. ' + playPrompt());
+            }
+            if (!amount) {
+                return say('Say bet and an amount, like bet fifty. You have ' + chips(game.bankroll) + '.');
+            }
+            if (amount < RULES.minimumBet) {
+                return say('The smallest bet is ' + RULES.minimumBet + '.');
+            }
+            if (amount > game.bankroll) {
+                return say('You only have ' + chips(game.bankroll) + '. Bet that or less.');
+            }
+            game.bet = amount;
+            say('Bet ' + amount + '. Say deal.');
+        }
+
+        function betEverything() {
+            if (game.stage !== 'betting') return say('Finish this hand first. ' + playPrompt());
+            placeBet(game.bankroll);
+        }
+
+        function deal() {
+            if (game.stage !== 'betting') {
+                return say('The cards are already out. ' + playPrompt());
+            }
+            if (!game.bet && game.lastBet && game.lastBet <= game.bankroll) game.bet = game.lastBet;
+            if (!game.bet) return say(bettingPrompt());
+            if (game.bet > game.bankroll) {
+                game.bet = 0;
+                return say('You do not have enough for that bet any more. ' + bettingPrompt());
+            }
+
+            const lines = [];
+            if (game.shoe.length < RULES.reshuffleBelow) {
+                freshShoe();
+                lines.push('Shuffling a fresh shoe.');
+            }
+
+            game.bankroll -= game.bet;
+            game.lastBet = game.bet;
+            game.hands = [{ cards: [drawCard(), drawCard()], bet: game.bet, doubled: false, done: false, fromSplit: false }];
+            game.dealer = [drawCard(), drawCard()];
+            game.active = 0;
+            game.insurance = 0;
+            game.bet = 0;
+            saveTable();
+
+            const mine = game.hands[0].cards;
+            lines.push('Your cards: ' + cardList(mine) + '. ' + (isBlackjack(mine) ? 'Blackjack!' : 'Total ' + totalSpoken(mine) + '.'));
+            lines.push('Dealer shows ' + cardName(game.dealer[0]) + '.');
+
+            // An ace showing: offer insurance before anything else.
+            if (game.dealer[0].rank === 'ace') {
+                game.stage = 'insurance';
+                lines.push('Insurance costs ' + Math.floor(game.hands[0].bet / 2) + '. Say insurance yes, or insurance no.');
+                return say(lines);
+            }
+            afterPeek(lines);
+        }
+
+        function takeInsurance(yes) {
+            if (game.stage !== 'insurance') return say('Insurance is only offered when the dealer shows an ace.');
+            const lines = [];
+            const cost = Math.floor(game.hands[0].bet / 2);
+            if (yes) {
+                if (cost > game.bankroll) {
+                    lines.push('You do not have ' + cost + ' left for insurance, so no insurance.');
+                } else {
+                    game.bankroll -= cost;
+                    game.insurance = cost;
+                    lines.push('Insurance taken for ' + cost + '.');
+                }
+            } else {
+                lines.push('No insurance.');
+            }
+            afterPeek(lines);
+        }
+
+        // The dealer checks for blackjack, then play begins.
+        function afterPeek(lines) {
+            const dealerHasIt = isBlackjack(game.dealer);
+            const playerHasIt = isBlackjack(game.hands[0].cards);
+            const showsTenOrAce = cardPoints(game.dealer[0]) >= 10;
+
+            if (showsTenOrAce && dealerHasIt) {
+                lines.push('The dealer turns over ' + cardName(game.dealer[1]) + '. Dealer blackjack.');
+                if (game.insurance) {
+                    game.bankroll += game.insurance * 3;
+                    lines.push('Your insurance pays ' + (game.insurance * 2) + '.');
+                }
+                if (playerHasIt) {
+                    game.bankroll += game.hands[0].bet;
+                    lines.push('You both have blackjack. Push, your bet comes back.');
+                } else {
+                    lines.push('You lose ' + game.hands[0].bet + '.');
+                }
+                return endRound(lines);
+            }
+            if (game.insurance) lines.push('The dealer does not have blackjack. Insurance is lost.');
+
+            if (playerHasIt) {
+                const win = Math.floor(game.hands[0].bet * RULES.blackjackPays);
+                game.bankroll += game.hands[0].bet + win;
+                lines.push('Blackjack pays ' + win + '.');
+                return endRound(lines);
+            }
+
+            game.stage = 'playing';
+            lines.push(playPrompt());
+            say(lines);
+        }
+
+        // ============================================================
+        // PART 7: PLAYING A HAND
+        // ============================================================
+
+        function currentHand() {
+            return game.hands[game.active];
+        }
+
+        function handLabel(index) {
+            if (game.hands.length < 2) return '';
+            return ['First', 'Second', 'Third', 'Fourth'][index] + ' hand. ';
+        }
+
+        function canDouble(hand) {
+            return hand.cards.length === 2 && hand.bet <= game.bankroll;
+        }
+
+        function canSplit(hand) {
+            return hand.cards.length === 2 &&
+                   cardPoints(hand.cards[0]) === cardPoints(hand.cards[1]) &&
+                   game.hands.length < RULES.maxHands &&
+                   hand.bet <= game.bankroll &&
+                   !(hand.fromSplit && hand.cards[0].rank === 'ace');
+        }
+
+        function canSurrender(hand) {
+            return game.hands.length === 1 && hand.cards.length === 2;
+        }
+
+        function playPrompt() {
+            if (game.stage === 'insurance') return 'Say insurance yes, or insurance no.';
+            if (game.stage !== 'playing') return bettingPrompt();
+            const hand = currentHand();
+            const options = ['hit', 'stand'];
+            if (canDouble(hand)) options.push('double');
+            if (canSplit(hand)) options.push('split');
+            if (canSurrender(hand)) options.push('surrender');
+            return 'Say ' + options.slice(0, -1).join(', ') + ', or ' + options[options.length - 1] + '.';
+        }
+
+        function handReport(index) {
+            const hand = game.hands[index];
+            return handLabel(index) + 'You have ' + cardList(hand.cards) + ', ' + totalSpoken(hand.cards) + '.';
+        }
+
+        function notPlaying() {
+            if (game.stage === 'insurance') return say('First, ' + playPrompt().toLowerCase());
+            say('No hand in play. ' + bettingPrompt());
+        }
+
+        function hit() {
+            if (game.stage !== 'playing') return notPlaying();
+            const hand = currentHand();
+            const card = drawCard();
+            hand.cards.push(card);
+            const score = handScore(hand.cards);
+            const lines = [handLabel(game.active) + 'You draw ' + cardName(card) + '. Total ' + totalSpoken(hand.cards) + '.'];
+            if (score.total > 21) {
+                lines.push('Bust.');
+                hand.done = true;
+            } else if (score.total === 21) {
+                lines.push('Twenty one. Standing.');
+                hand.done = true;
+            }
+            nextHandOrDealer(lines);
+        }
+
+        function stand() {
+            if (game.stage !== 'playing') return notPlaying();
+            currentHand().done = true;
+            nextHandOrDealer([handLabel(game.active) + 'You stand on ' + totalSpoken(currentHand().cards) + '.']);
+        }
+
+        function doubleDown() {
+            if (game.stage !== 'playing') return notPlaying();
+            const hand = currentHand();
+            if (hand.cards.length !== 2) return say('You can only double on your first two cards. ' + playPrompt());
+            if (hand.bet > game.bankroll) return say('You do not have enough chips to double. ' + playPrompt());
+            game.bankroll -= hand.bet;
+            hand.bet *= 2;
+            hand.doubled = true;
+            const card = drawCard();
+            hand.cards.push(card);
+            hand.done = true;
+            saveTable();
+            nextHandOrDealer([handLabel(game.active) + 'Double down, your bet is now ' + hand.bet + '. You draw ' + cardName(card) + ', total ' + totalSpoken(hand.cards) + '.']);
+        }
+
+        function split() {
+            if (game.stage !== 'playing') return notPlaying();
+            const hand = currentHand();
+            if (hand.cards.length !== 2 || cardPoints(hand.cards[0]) !== cardPoints(hand.cards[1])) {
+                return say('You can only split two cards of the same value. ' + playPrompt());
+            }
+            if (game.hands.length >= RULES.maxHands) return say('That is as many hands as the table allows. ' + playPrompt());
+            if (hand.bet > game.bankroll) return say('You do not have enough chips to split. ' + playPrompt());
+            if (hand.fromSplit && hand.cards[0].rank === 'ace') return say('Split aces cannot be split again. ' + playPrompt());
+
+            game.bankroll -= hand.bet;
+            const splittingAces = hand.cards[0].rank === 'ace';
+            const second = { cards: [hand.cards.pop(), drawCard()], bet: hand.bet, doubled: false, done: false, fromSplit: true };
+            hand.cards.push(drawCard());
+            hand.fromSplit = true;
+            game.hands.splice(game.active + 1, 0, second);
+            saveTable();
+
+            const lines = ['Split. You now have ' + game.hands.length + ' hands.'];
+            if (splittingAces) {
+                // Split aces get one card each, then stand.
+                hand.done = true;
+                second.done = true;
+                lines.push('Split aces get one card each.');
+                lines.push(handReport(game.active));
+                lines.push(handReport(game.active + 1));
+                return nextHandOrDealer(lines);
+            }
+            lines.push(handReport(game.active));
+            lines.push(playPrompt());
+            say(lines);
+        }
+
+        function surrender() {
+            if (game.stage !== 'playing') return notPlaying();
+            const hand = currentHand();
+            if (!canSurrender(hand)) return say('You can only surrender your first two cards, before a split. ' + playPrompt());
+            const back = Math.floor(hand.bet / 2);
+            game.bankroll += back;
+            endRound(['You surrender. Half your bet, ' + back + ', comes back.']);
+        }
+
+        // Moves to the next unfinished hand, or lets the dealer play.
+        function nextHandOrDealer(lines) {
+            const before = game.active;
+            while (game.active < game.hands.length && game.hands[game.active].done) game.active++;
+            if (game.active < game.hands.length) {
+                // Only describe the hand again when play has moved on to a new one.
+                if (game.active !== before) lines.push(handReport(game.active));
+                lines.push(playPrompt());
+                return say(lines);
+            }
+            dealerPlays(lines);
+        }
+
+        // ============================================================
+        // PART 8: THE DEALER AND PAYING OUT
+        // ============================================================
+
+        function dealerShouldHit() {
+            const score = handScore(game.dealer);
+            if (score.total < 17) return true;
+            return RULES.dealerHitsSoft17 && score.total === 17 && score.soft;
+        }
+
+        function dealerPlays(lines) {
+            const allBust = game.hands.every(hand => handScore(hand.cards).total > 21);
+            lines.push('The dealer turns over ' + cardName(game.dealer[1]) + ', for ' + totalSpoken(game.dealer) + '.');
+            if (!allBust) {
+                const drawn = [];
+                while (dealerShouldHit()) {
+                    const card = drawCard();
+                    game.dealer.push(card);
+                    drawn.push(cardName(card));
+                }
+                if (drawn.length) lines.push('The dealer draws ' + drawn.join(', then ') + '. Dealer has ' + totalSpoken(game.dealer) + '.');
+            }
+
+            const dealerTotal = handScore(game.dealer).total;
+            let net = 0;
+            game.hands.forEach((hand, index) => {
+                const mine = handScore(hand.cards).total;
+                const label = game.hands.length > 1 ? handLabel(index) : '';
+                if (mine > 21) {
+                    lines.push(label + 'Bust, you lose ' + hand.bet + '.');
+                    net -= hand.bet;
+                } else if (dealerTotal > 21 || mine > dealerTotal) {
+                    game.bankroll += hand.bet * 2;
+                    lines.push(label + mine + (dealerTotal > 21 ? ' against a dealer bust' : ' beats ' + dealerTotal) + '. You win ' + hand.bet + '.');
+                    net += hand.bet;
+                } else if (mine < dealerTotal) {
+                    lines.push(label + mine + ' loses to ' + dealerTotal + '. You lose ' + hand.bet + '.');
+                    net -= hand.bet;
+                } else {
+                    game.bankroll += hand.bet;
+                    lines.push(label + 'Push at ' + mine + '. Your bet comes back.');
+                }
+            });
+            if (game.hands.length > 1) {
+                lines.push(net > 0 ? 'Up ' + net + ' this round.' : net < 0 ? 'Down ' + (-net) + ' this round.' : 'Even this round.');
+            }
+            endRound(lines);
+        }
+
+        function endRound(lines) {
+            game.stage = 'betting';
+            game.hands = [];
+            game.dealer = [];
+            game.active = 0;
+            game.insurance = 0;
+            game.handsPlayed++;
+            saveTable();
+            lines.push('You have ' + chips(game.bankroll) + '.');
+            lines.push(bettingPrompt());
+            say(lines);
+        }
+
+        function newBankroll(confirmed) {
+            if (game.stage !== 'betting') return say('Finish this hand first. ' + playPrompt());
+            if (game.bankroll >= RULES.minimumBet && !confirmed) {
+                return say('You still have ' + chips(game.bankroll) + '. Say new bankroll yes to start over with ' + RULES.startingBankroll + '.');
+            }
+            game.bankroll = RULES.startingBankroll;
+            game.lastBet = 0;
+            game.bet = 0;
+            saveTable();
+            say('Fresh bankroll. You have ' + chips(game.bankroll) + '. ' + bettingPrompt());
+        }
+
+        // ============================================================
+        // PART 9: COMMAND ROUTER AND STARTUP
+        // ============================================================
+
+        // The shared hub link: hub, and donate.
+        const hubLink = window.EchoHubLink || null;
+        if (hubLink) {
+            hubLink.init({
+                say: function (text) { say(text); },
+                isBusy: function () { return game.stage !== 'betting'; }
+            });
+        }
+
+        function showHelp() {
+            const lines = [];
+            if (game.stage === 'betting') {
+                lines.push('Say bet and an amount, like bet fifty, then deal. Deal on its own repeats your last bet. All in bets everything.');
+            } else {
+                lines.push(playPrompt());
+            }
+            lines.push('Any time, say cards to hear your hand, dealer to hear the dealer card, chips to hear your money, or repeat to hear the last thing again.');
+            lines.push('Say new bankroll to start over with ' + RULES.startingBankroll + '.');
+            if (hubLink) lines.push(hubLink.helpLine());
+            say(lines);
+        }
+
+        function tableReport() {
+            if (game.stage === 'betting') return say('No hand in play. You have ' + chips(game.bankroll) + '. ' + bettingPrompt());
+            const lines = game.hands.map((hand, index) => handReport(index));
+            lines.push('Dealer shows ' + cardName(game.dealer[0]) + '.');
+            lines.push(playPrompt());
+            say(lines);
+        }
+
+        function processCommand(spoken) {
+            const command = plain(spoken);
+
+            // Back to the Echo Hub, or donate. Checked first so it works at any time.
+            if (hubLink && hubLink.isCommand(command)) {
+                hubLink.handleCommand(command);
+                return;
+            }
+
+            if (heard(command, ['repeat', 'say again', 'say that again', 'come again'])) {
+                return say(game.lastReport.length ? game.lastReport : bettingPrompt());
+            }
+            if (heard(command, ['help', 'commands', 'options'])) return showHelp();
+            if (heard(command, ['narrator', 'narration', 'storyteller'])) {
+                return say('Blackjack has no narrator yet. The narrator lives in Echo Dungeon and Tactical Ops.');
+            }
+
+            if (game.stage === 'insurance') {
+                if (heard(command, ['yes', 'yeah', 'yep', 'take insurance', 'insure'])) return takeInsurance(true);
+                if (heard(command, ['no', 'nope', 'no insurance', 'decline', 'skip'])) return takeInsurance(false);
+            }
+
+            if (game.stage === 'insurance' && heard(command, ['insurance', 'insure'])) return say(playPrompt());
+            if (heard(command, ['insurance', 'insure'])) return say('Insurance is only offered when the dealer shows an ace.');
+
+            if (heard(command, ['new bankroll', 'reset bankroll', 'start over', 'new game'])) {
+                return newBankroll(heard(command, ['yes', 'yeah', 'confirm']));
+            }
+            if (heard(command, ['all in', 'bet everything', 'bet it all', 'max bet', 'bet max'])) return betEverything();
+            if (heard(command, ['bet', 'bit', 'bed', 'bat', 'wager'])) return placeBet(findAmount(spoken));
+            if (game.stage === 'betting' && findAmount(spoken) && !heard(command, ['deal', 'deel', 'dell', 'deale'])) {
+                // An amount on its own counts as a bet.
+                return placeBet(findAmount(spoken));
+            }
+            if (heard(command, ['deal', 'deel', 'dell', 'deale', 'deal me in', 'go'])) return deal();
+
+            if (heard(command, ['double', 'double down', 'dub'])) return doubleDown();
+            if (heard(command, ['split', 'splits', 'spit'])) return split();
+            if (heard(command, ['surrender', 'give up', 'fold'])) return surrender();
+            if (heard(command, ['hit', 'hits', 'hint', 'hip', 'hid', 'heat', 'card me', 'another', 'more', 'hit me'])) return hit();
+            if (heard(command, ['stand', 'stay', 'stan', 'stands', 'hold', 'stop', 'done'])) return stand();
+
+            if (heard(command, ['cards', 'my cards', 'hand', 'my hand', 'what do i have', 'total', 'status'])) return tableReport();
+            if (heard(command, ['dealer', 'dealer card', 'dealers card'])) {
+                if (game.stage === 'betting') return say('No hand in play. ' + bettingPrompt());
+                return say('Dealer shows ' + cardName(game.dealer[0]) + '.');
+            }
+            if (heard(command, ['chips', 'bankroll', 'money', 'balance', 'how much'])) {
+                return say('You have ' + chips(game.bankroll) + '.' + (game.stage === 'betting' ? ' ' + bettingPrompt() : ''));
+            }
+
+            say('I heard, ' + spoken + '. Say help for the commands.');
+        }
+
+        function handleClick() {
+            if (!game.started) {
+                // The first tap starts the game. Browsers keep a page silent
+                // until it has been touched.
+                game.started = true;
+                micButton.classList.remove('start-button');
+                const lines = ['Welcome to Echo Blackjack.'];
+                if (game.handsPlayed === 0 && game.lastBet === 0) {
+                    lines.push('Six decks, the dealer stands on seventeen, and blackjack pays three to two.');
+                    lines.push('Tap the screen, wait for the chirp, then speak. Say help any time.');
+                }
+                lines.push('You have ' + chips(game.bankroll) + '.');
+                lines.push(bettingPrompt());
+                say(lines);
+                return;
+            }
+            startListening();
+        }
+
+        micButton.addEventListener('click', handleClick);
+        micButton.addEventListener('contextmenu', (e) => e.preventDefault());
+
+        checkBrowserSupport();
+        loadTable();
+        freshShoe();
+        displayText('Echo Blackjack. Tap the screen to begin.');
+    </script>
 </body>
 </html>
-
