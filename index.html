@@ -151,25 +151,60 @@
         }
     }
 
-    let recognition=null, listening=false;
+    // Every way listening can end is said out loud. Each tap gets its own
+    // number, so a late message from an older tap is ignored.
+    let recognition=null, listening=false, listenSession=0, listenTimer=null;
+    const LISTEN_LIMIT_MS=15000;
+    const MIC_HELP='Echo Blackjack needs your permission to use the microphone. In Chrome, tap the icon at the left end of the address bar, choose Permissions, and turn on Microphone. If Chrome itself is not allowed, open your phone settings, then Apps, Chrome, Permissions, Microphone, and choose Allow. Then tap the screen and try again.';
     function startListening(){
       const Rec=window.webkitSpeechRecognition||window.SpeechRecognition;
       if(!Rec){speak('Voice is not supported in this browser. Please use Chrome.');return;}
       try{ speechSynthesis.cancel(); }catch(e){}
+      const session=++listenSession;
+      const isCurrent=()=>session===listenSession;
+      let settled=false;
+      const missed=(text)=>speak(text+' Tap and try again.');
       try{
         recognition=new Rec(); recognition.continuous=false; recognition.interimResults=false; recognition.lang='en-US';
-        recognition.onstart=()=>{ listening=true; micButton.classList.add('listening'); };
-        recognition.onresult=(e)=>{ const cmd=e.results[0][0].transcript.toLowerCase().trim(); stopListening(); setTimeout(()=>route(cmd),400); };
-        recognition.onerror=(e)=>{ stopListening(); if(e.error==='not-allowed'||e.error==='service-not-allowed') speak('The microphone is blocked. Please allow the microphone for this page.'); else if(e.error==='no-speech') speak('I did not hear anything. Tap and try again.'); };
-        recognition.onend=()=>stopListening();
+        recognition.onstart=()=>{ if(!isCurrent()) return; listening=true; micButton.classList.add('listening'); };
+        recognition.onresult=(e)=>{
+          if(!isCurrent()) return;
+          settled=true;
+          let cmd='';
+          try{ cmd=String(e.results[0][0].transcript||'').toLowerCase().trim(); }catch(err){}
+          stopListening();
+          if(!cmd) return missed('I did not catch that.');
+          setTimeout(()=>route(cmd),400);
+        };
+        recognition.onnomatch=()=>{ if(!isCurrent()) return; settled=true; stopListening(); missed('I did not catch that.'); };
+        recognition.onerror=(e)=>{
+          if(!isCurrent()) return;
+          settled=true; stopListening();
+          const error=e&&e.error;
+          if(error==='not-allowed'||error==='service-not-allowed') speak(MIC_HELP);
+          else if(error==='no-speech') missed('I did not hear anything.');
+          else if(error==='no-match') missed('I did not catch that.');
+          else if(error==='network') missed('Listening needs an internet connection, and it dropped.');
+          else if(error==='audio-capture') missed('I could not find a working microphone.');
+          else if(error!=='aborted') missed('Listening stopped before I caught that.');
+        };
+        // Some phones end without a result or an error when they do not understand.
+        recognition.onend=()=>{ if(!isCurrent()) return; stopListening(); if(!settled){ settled=true; missed('I did not catch that.'); } };
+        listenTimer=setTimeout(()=>{
+          if(!isCurrent()) return;
+          const micOpened=listening;
+          stopListening();
+          if(micOpened) missed('I stopped listening because I did not catch anything.'); else speak(MIC_HELP);
+        },LISTEN_LIMIT_MS);
         chirp('start');
         recognition.start();
-      }catch(e){ listening=false; micButton.classList.remove('listening'); speak('Could not start listening. Tap to try again.'); }
+      }catch(e){ stopListening(); speak('Could not start listening. Tap to try again.'); }
     }
     function stopListening(){
       if(listening) chirp('stop');
-      listening=false; micButton.classList.remove('listening');
-      if(recognition){ try{recognition.stop();}catch(e){} recognition=null; }
+      listening=false; listenSession++; micButton.classList.remove('listening');
+      if(listenTimer){ clearTimeout(listenTimer); listenTimer=null; }
+      if(recognition){ const old=recognition; recognition=null; try{ old.abort?old.abort():old.stop(); }catch(e){} }
     }
 
     function route(cmd){
@@ -192,7 +227,7 @@
 
     function handleTap(){
       if(micButton.classList.contains('start')){ micButton.classList.remove('start'); newRound(); }
-      else { if(listening) stopListening(); else startListening(); }
+      else { if(listening||recognition){ stopListening(); speak('Stopped listening.'); } else startListening(); }
     }
     micButton.addEventListener('click',handleTap);
   </script>
