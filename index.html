@@ -55,6 +55,10 @@
          The game works without it. -->
     <script src="echo-hub-link.js"></script>
 
+    <!-- Saves by name, so several people can share one phone. The same file
+         is in every Echo game that has it. The game works without it. -->
+    <script src="echo-saves.js"></script>
+
     <script>
         // ============================================================
         // ECHO BLACKJACK - ECHO CORE EDITION
@@ -163,6 +167,7 @@
             } catch (e) {
                 // Saving is a bonus. The game carries on without it.
             }
+            if (saves) saves.keep();
         }
 
         // ============================================================
@@ -854,6 +859,28 @@
             });
         }
 
+        // Saves by name. The table stays where it always was (SAVE_KEY),
+        // and echo-saves.js keeps a copy of it for each name.
+        const saves = window.EchoSaves ? window.EchoSaves.create({
+            id: 'blackjack',
+            say: function (lines) { say(lines); },
+            take: function () { return { bankroll: game.bankroll, lastBet: game.lastBet }; },
+            put: function (data) {
+                game.bankroll = RULES.startingBankroll;
+                game.lastBet = 0;
+                game.bet = 0;
+                if (data) {
+                    localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+                    loadTable();
+                }
+                localStorage.setItem(SAVE_KEY, JSON.stringify({ bankroll: game.bankroll, lastBet: game.lastBet }));
+            },
+            started: function () { return game.lastBet > 0 || game.bankroll !== RULES.startingBankroll; },
+            about: function (data) { return chips(data.bankroll); },
+            busy: function () { return game.stage === 'betting' ? '' : 'Finish this hand first. ' + playPrompt(); },
+            open: function (lines) { say(lines.concat('You have ' + chips(game.bankroll) + '.', bettingPrompt())); }
+        }) : null;
+
         function showHelp() {
             const lines = [];
             if (game.stage === 'betting') {
@@ -863,6 +890,7 @@
             }
             lines.push('Any time, say cards to hear your hand, dealer to hear the dealer card, chips to hear your money, or repeat to hear the last thing again.');
             lines.push('Say new bankroll to start over with ' + RULES.startingBankroll + '.');
+            if (saves) lines.push(saves.helpLine());
             if (hubLink) lines.push(hubLink.helpLine());
             say(lines);
         }
@@ -879,10 +907,16 @@
             const command = plain(spoken);
 
             // Back to the Echo Hub, or donate. Checked first so it works at any time.
-            if (hubLink && hubLink.isCommand(command)) {
+            if (hubLink && !(saves && saves.confirming()) && hubLink.isCommand(command)) {
                 hubLink.handleCommand(command);
                 return;
             }
+
+            // Saves by name: save, load, list saves, delete save, new player.
+            if (saves && saves.waiting() && heard(command, ['repeat', 'say again', 'say that again', 'come again'])) {
+                return say(game.lastReport);
+            }
+            if (saves && saves.handle(spoken)) return;
 
             if (heard(command, ['repeat', 'say again', 'say that again', 'come again'])) {
                 return say(game.lastReport.length ? game.lastReport : bettingPrompt());
@@ -935,7 +969,8 @@
                 // until it has been touched.
                 game.started = true;
                 micButton.classList.remove('start-button');
-                const lines = ['Welcome to Echo Blackjack.'];
+                if (saves && saves.start()) return;     // several players: ask who it is
+                const lines = ['Welcome ' + (saves && saves.name() ? 'back, ' + saves.name() + '.' : 'to Echo Blackjack.')];
                 if (game.handsPlayed === 0 && game.lastBet === 0) {
                     lines.push('Six decks, the dealer stands on seventeen, and blackjack pays three to two.');
                     lines.push('Tap the screen, wait for the chirp, then speak. Say help any time.');

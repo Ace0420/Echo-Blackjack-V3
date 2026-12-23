@@ -31,6 +31,9 @@ It is built on the same core as Echo Dungeon and Echo Tactical Ops. You tap anyw
 - "hub" goes back to the Echo Hub. In the middle of a hand it asks you first.
 - "donate" tells you how to support the games.
 
+## Sharing a Phone
+Save by name, with the same words as Echo Dungeon: "save Bob", "load Bob", "list saves", "new player", and "delete save Bob", which asks you to confirm.
+
 Your chips are saved on your own device. Nothing is sent anywhere.
 
 ## Changing the Rules
